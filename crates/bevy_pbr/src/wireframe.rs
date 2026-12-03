@@ -853,6 +853,7 @@ pub fn wireframe_3d(
 /// This overrides the [`WireframeConfig::default_color`].
 #[derive(Component, Debug, Clone, Default, Reflect)]
 #[reflect(Component, Default, Debug)]
+#[component(summary_tick)]
 pub struct WireframeColor {
     pub color: Color,
 }
@@ -862,6 +863,7 @@ pub struct WireframeColor {
 /// Overrides [`WireframeConfig::default_line_width`].
 #[derive(Component, Debug, Clone, Reflect)]
 #[reflect(Component, Default, Debug)]
+#[component(summary_tick)]
 pub struct WireframeLineWidth {
     pub width: f32,
 }
@@ -883,6 +885,7 @@ pub struct NoWireframe;
 /// Controls whether wireframe edges follow triangle or quad topology.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Reflect)]
 #[reflect(Component, Default, Debug)]
+#[component(summary_tick)]
 pub enum WireframeTopology {
     #[default]
     Triangles,
@@ -896,6 +899,7 @@ pub enum WireframeTopology {
 /// Overrides [`WireframeConfig::xray_mode`].
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Reflect)]
 #[reflect(Component, Default, Debug)]
+#[component(summary_tick)]
 pub struct WireframeXray(pub bool);
 
 #[derive(Resource, Debug, Clone, ExtractResource, Reflect)]
@@ -961,6 +965,7 @@ pub struct RenderWireframeMaterial {
     Component, FromTemplate, Clone, Debug, Default, Deref, DerefMut, Reflect, PartialEq, Eq,
 )]
 #[reflect(Component, Default, Clone, PartialEq)]
+#[component(summary_tick)]
 pub struct Mesh3dWireframe(pub Handle<WireframeMaterial>);
 
 impl AsAssetId for Mesh3dWireframe {
