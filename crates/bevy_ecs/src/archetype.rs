@@ -26,7 +26,7 @@ use crate::{
     event::{Event, EventKey},
     observer::Observers,
     query::DebugCheckedUnwrap,
-    storage::{ImmutableSparseSet, SparseArray, SparseSet, TableId, TableRow},
+    storage::{reserve_entity_rows, ImmutableSparseSet, SparseArray, SparseSet, TableId, TableRow},
 };
 use alloc::{boxed::Box, vec::Vec};
 use bevy_platform::collections::{hash_map::Entry, HashMap};
@@ -390,6 +390,7 @@ pub struct Archetype {
     table_id: TableId,
     edges: Edges,
     entities: Vec<ArchetypeEntity>,
+    growth_ceiling: usize,
     components: ImmutableSparseSet<ComponentId, ArchetypeComponentInfo>,
     pub(crate) flags: ArchetypeFlags,
 }
@@ -449,6 +450,7 @@ impl Archetype {
             id,
             table_id,
             entities: Vec::new(),
+            growth_ceiling: 0,
             components: archetype_components.into_immutable(),
             edges: Default::default(),
             flags,
@@ -604,6 +606,9 @@ impl Archetype {
     ) -> EntityLocation {
         // SAFETY: An entity can not have multiple archetype rows and there can not be more than u32::MAX entities.
         let archetype_row = unsafe { ArchetypeRow::new(NonMaxU32::new_unchecked(self.len())) };
+        if self.growth_ceiling != 0 {
+            self.reserve(1);
+        }
         self.entities.push(ArchetypeEntity { entity, table_row });
 
         EntityLocation {
@@ -616,13 +621,21 @@ impl Archetype {
 
     #[inline]
     pub(crate) fn reserve(&mut self, additional: usize) {
-        self.entities.reserve(additional);
+        reserve_entity_rows(&mut self.entities, additional, &mut self.growth_ceiling);
     }
 
     /// Shrinks the capacity of the archetype's entity list with a lower bound.
     #[inline]
     pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
         self.entities.shrink_to(min_capacity);
+    }
+
+    pub(crate) fn shrink_to_with_growth_ceiling(&mut self, min_capacity: usize) {
+        let previous = self.entities.capacity();
+        self.shrink_to(min_capacity);
+        if self.entities.capacity() < previous {
+            self.growth_ceiling = self.growth_ceiling.max(previous);
+        }
     }
 
     /// Removes the entity at `row` by swapping it out. Returns the table row the entity is stored

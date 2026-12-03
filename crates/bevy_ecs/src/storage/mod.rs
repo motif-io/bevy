@@ -64,6 +64,37 @@ impl Storages {
     }
 }
 
+/// Reserves rows without letting a shrink shift the amortized growth past its old capacity.
+#[inline]
+pub(crate) fn reserve_entity_rows<T>(
+    entities: &mut Vec<T>,
+    additional: usize,
+    ceiling: &mut usize,
+) {
+    let capacity = entities.capacity();
+    let len = entities.len();
+    if additional <= capacity - len {
+        return;
+    }
+    if *ceiling <= capacity {
+        entities.reserve(additional);
+        return;
+    }
+    let required = len
+        .checked_add(additional)
+        .expect("entity row capacity overflow");
+    let growth_target = if required <= *ceiling {
+        capacity.saturating_mul(2).min(*ceiling)
+    } else {
+        // A batch can cross the ceiling without first growing back to it.
+        ceiling.saturating_mul(2)
+    };
+    entities.reserve_exact(required.max(growth_target) - len);
+    if entities.capacity() >= *ceiling {
+        *ceiling = 0;
+    }
+}
+
 /// Guards against allocator panics. Needs to be `mem::forget`en on success.
 struct AbortOnPanic;
 

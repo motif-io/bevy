@@ -3457,6 +3457,32 @@ impl World {
         self.storages.tables[table].shrink_to(min_capacity);
     }
 
+    /// Shrinks an archetype's entity list while preserving its previous capacity as a growth ceiling.
+    ///
+    /// Growth respects the ceiling until the previous capacity is reached or the requested
+    /// number of rows exceeds it. The list keeps at least its length and `min_capacity` rows.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `archetype_id` is not an archetype of this [`World`].
+    pub fn shrink_archetype_to_with_growth_ceiling(
+        &mut self,
+        archetype_id: ArchetypeId,
+        min_capacity: usize,
+    ) {
+        self.archetypes[archetype_id].shrink_to_with_growth_ceiling(min_capacity);
+    }
+
+    /// Shrinks a table like [`Self::shrink_table_to`] and preserves its previous capacity as a
+    /// growth ceiling until that capacity is reached or a request exceeds it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `table` is not a table of this [`World`].
+    pub fn shrink_table_to_with_growth_ceiling(&mut self, table: TableId, min_capacity: usize) {
+        self.storages.tables[table].shrink_to_with_growth_ceiling(min_capacity);
+    }
+
     /// Despawns all entities in this [`World`].
     ///
     /// **Note:** This includes all resources, as they are stored as components.

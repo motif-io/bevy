@@ -7,7 +7,7 @@ use crate::{
     component::{ComponentId, ComponentInfo, Components},
     entity::Entity,
     query::DebugCheckedUnwrap,
-    storage::{AbortOnPanic, ImmutableSparseSet, SparseSet},
+    storage::{reserve_entity_rows, AbortOnPanic, ImmutableSparseSet, SparseSet},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use bevy_platform::collections::HashMap;
@@ -180,6 +180,7 @@ impl TableBuilder {
         Table {
             columns: self.columns.into_immutable(),
             entities: self.entities,
+            growth_ceiling: 0,
         }
     }
 }
@@ -204,6 +205,7 @@ impl TableBuilder {
 pub struct Table {
     columns: ImmutableSparseSet<ComponentId, Column>,
     entities: Vec<Entity>,
+    growth_ceiling: usize,
 }
 
 impl Table {
@@ -401,7 +403,7 @@ impl Table {
     pub(crate) fn reserve(&mut self, additional: usize) {
         if (self.capacity() - self.entity_count() as usize) < additional {
             let column_cap = self.capacity();
-            self.entities.reserve(additional);
+            reserve_entity_rows(&mut self.entities, additional, &mut self.growth_ceiling);
 
             // use entities vector capacity as driving capacity for all related allocations
             let new_capacity = self.entities.capacity();
@@ -452,6 +454,14 @@ impl Table {
             // - `current_capacity` is indeed the columns' capacity
             // - The new capacity is 0, so the table holds no entities, and the columns no values
             None => unsafe { self.dealloc_columns(current_capacity) },
+        }
+    }
+
+    pub(crate) fn shrink_to_with_growth_ceiling(&mut self, min_capacity: usize) {
+        let previous = self.capacity();
+        self.shrink_to(min_capacity);
+        if self.capacity() < previous {
+            self.growth_ceiling = self.growth_ceiling.max(previous);
         }
     }
 
