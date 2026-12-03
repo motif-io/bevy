@@ -434,6 +434,14 @@ impl Table {
     /// # Panics
     /// Panics if a reallocation causes an out-of-memory error.
     pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
+        self.shrink_rows_to(min_capacity, false);
+    }
+
+    pub(crate) fn shrink_to_with_growth_ceiling(&mut self, min_capacity: usize) {
+        self.shrink_rows_to(min_capacity, true);
+    }
+
+    fn shrink_rows_to(&mut self, min_capacity: usize, preserve_growth_ceiling: bool) {
         let current_capacity = self.capacity();
         if current_capacity <= min_capacity.max(self.entities.len()) {
             return;
@@ -455,14 +463,11 @@ impl Table {
             // - The new capacity is 0, so the table holds no entities, and the columns no values
             None => unsafe { self.dealloc_columns(current_capacity) },
         }
-    }
-
-    pub(crate) fn shrink_to_with_growth_ceiling(&mut self, min_capacity: usize) {
-        let previous = self.capacity();
-        self.shrink_to(min_capacity);
-        if self.capacity() < previous {
-            self.growth_ceiling = self.growth_ceiling.max(previous);
-        }
+        self.growth_ceiling = if preserve_growth_ceiling {
+            self.growth_ceiling.max(current_capacity.get())
+        } else {
+            0
+        };
     }
 
     /// Frees the memory of the columns in the [`Table`].

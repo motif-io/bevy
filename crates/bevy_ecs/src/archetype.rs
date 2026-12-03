@@ -627,14 +627,22 @@ impl Archetype {
     /// Shrinks the capacity of the archetype's entity list with a lower bound.
     #[inline]
     pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
-        self.entities.shrink_to(min_capacity);
+        self.shrink_rows_to(min_capacity, false);
     }
 
     pub(crate) fn shrink_to_with_growth_ceiling(&mut self, min_capacity: usize) {
+        self.shrink_rows_to(min_capacity, true);
+    }
+
+    fn shrink_rows_to(&mut self, min_capacity: usize, preserve_growth_ceiling: bool) {
         let previous = self.entities.capacity();
-        self.shrink_to(min_capacity);
+        self.entities.shrink_to(min_capacity);
         if self.entities.capacity() < previous {
-            self.growth_ceiling = self.growth_ceiling.max(previous);
+            self.growth_ceiling = if preserve_growth_ceiling {
+                self.growth_ceiling.max(previous)
+            } else {
+                0
+            };
         }
     }
 
