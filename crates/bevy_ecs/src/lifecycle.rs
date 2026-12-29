@@ -510,7 +510,45 @@ impl<T: Component> DerefMut for RemovedComponentReader<T> {
 /// Stores the [`RemovedComponents`] event buffers for all types of component in a given [`World`].
 #[derive(Default, Debug)]
 pub struct RemovedComponentMessages {
-    event_sets: SparseSet<ComponentId, Messages<RemovedComponentEntity>>,
+    event_sets: SparseSet<ComponentId, RemovalQueue>,
+}
+
+#[derive(Default, Debug)]
+struct RemovalQueue {
+    messages: Messages<RemovedComponentEntity>,
+    idle_updates: u8,
+}
+
+impl RemovalQueue {
+    // Repeated bursts can need both vectors even after dozens of quiet
+    // updates. Keep the spare through brief gaps to avoid growing it again.
+    const IDLE_UPDATES: u8 = 64;
+    const LARGE_BUFFER_ENTRIES: usize = 64 * 1024;
+
+    fn update(&mut self) {
+        let messages = &mut self.messages;
+        if !messages.is_empty() {
+            self.idle_updates = 0;
+            messages.update();
+            return;
+        }
+
+        // Both generations have expired. Reuse the larger allocation for
+        // the next write regardless of how many idle updates intervene.
+        let spare = &mut messages.messages_a.messages;
+        let writer = &mut messages.messages_b.messages;
+        if spare.capacity() > writer.capacity() {
+            core::mem::swap(spare, writer);
+        }
+
+        if spare.capacity() >= Self::LARGE_BUFFER_ENTRIES {
+            self.idle_updates += 1;
+            if self.idle_updates == Self::IDLE_UPDATES {
+                spare.shrink_to_fit();
+                self.idle_updates = 0;
+            }
+        }
+    }
 }
 
 impl RemovedComponentMessages {
@@ -519,17 +557,20 @@ impl RemovedComponentMessages {
         Self::default()
     }
 
-    /// For each type of component, swaps the event buffers and clears the oldest event buffer.
+    /// Advances removal messages for each component and clears expired messages.
+    /// Idle queues reuse their larger buffer and release oversized spare storage.
     /// In general, this should be called once per frame/update.
     pub fn update(&mut self) {
-        for (_component_id, messages) in self.event_sets.iter_mut() {
-            messages.update();
+        for (_, queue) in self.event_sets.iter_mut() {
+            queue.update();
         }
     }
 
     /// Returns an iterator over components and their entity messages.
     pub fn iter(&self) -> impl Iterator<Item = (&ComponentId, &Messages<RemovedComponentEntity>)> {
-        self.event_sets.iter()
+        self.event_sets
+            .iter()
+            .map(|(id, queue)| (id, &queue.messages))
     }
 
     /// Gets the event storage for a given component.
@@ -537,13 +578,16 @@ impl RemovedComponentMessages {
         &self,
         component_id: impl Into<ComponentId>,
     ) -> Option<&Messages<RemovedComponentEntity>> {
-        self.event_sets.get(component_id.into())
+        self.event_sets
+            .get(component_id.into())
+            .map(|queue| &queue.messages)
     }
 
     /// Writes a removal message for the specified component.
     pub fn write(&mut self, component_id: impl Into<ComponentId>, entity: Entity) {
         self.event_sets
             .get_or_insert_with(component_id.into(), Default::default)
+            .messages
             .write(RemovedComponentEntity(entity));
     }
 }
@@ -716,5 +760,146 @@ unsafe impl<'a> SystemParam for &'a RemovedComponentMessages {
         _change_tick: Tick,
     ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
         Ok(world.removed_components())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_removal_bursts_reuse_the_same_allocation() {
+        let mut removed = RemovedComponentMessages::new();
+        let id = ComponentId::new(0);
+        for _ in 0..1024 {
+            removed.write(id, Entity::PLACEHOLDER);
+        }
+        let capacity = removed.get(id).unwrap().messages_b.capacity();
+
+        // Odd and even gaps used to alternate which vector received a burst.
+        for gap in [3, 4, 5] {
+            for _ in 0..gap {
+                removed.update();
+            }
+            let queue = removed.get(id).unwrap();
+            assert!(queue.is_empty());
+            assert_eq!(queue.messages_b.capacity(), capacity);
+            for _ in 0..1024 {
+                removed.write(id, Entity::PLACEHOLDER);
+            }
+            let queue = removed.get(id).unwrap();
+            assert_eq!(
+                queue.messages_a.capacity() + queue.messages_b.capacity(),
+                capacity
+            );
+        }
+    }
+
+    #[test]
+    fn idle_removal_queues_prefer_the_larger_buffer_and_keep_small_spares() {
+        let mut removed = RemovedComponentMessages::new();
+        let id = ComponentId::new(0);
+        for _ in 0..128 {
+            removed.write(id, Entity::PLACEHOLDER);
+        }
+        let large = removed.get(id).unwrap().messages_b.capacity();
+        removed.update();
+        removed.write(id, Entity::PLACEHOLDER);
+        let small = removed.get(id).unwrap().messages_b.capacity();
+        assert!(small < large);
+        removed.update();
+        removed.update();
+        removed.update();
+
+        let queue = removed.get(id).unwrap();
+        assert_eq!(queue.messages_b.capacity(), large);
+        assert_eq!(queue.messages_a.capacity(), small);
+    }
+
+    #[test]
+    fn consecutive_removals_keep_both_buffers_until_idle() {
+        let mut removed = RemovedComponentMessages::new();
+        let id = ComponentId::new(0);
+        let active = ComponentId::new(1);
+        let size = RemovalQueue::LARGE_BUFFER_ENTRIES;
+        for _ in 0..2 {
+            for _ in 0..2 {
+                for _ in 0..size {
+                    removed.write(id, Entity::PLACEHOLDER);
+                }
+                removed.update();
+                assert_eq!(removed.get(id).unwrap().len(), size);
+            }
+
+            // Expire the last batch, then stop just short of reclamation.
+            removed.update();
+            for _ in 1..RemovalQueue::IDLE_UPDATES {
+                removed.write(active, Entity::PLACEHOLDER);
+                removed.update();
+            }
+            let queue = removed.get(id).unwrap();
+            assert!(queue.is_empty());
+            assert!(queue.messages_a.capacity() >= size);
+            assert!(queue.messages_b.capacity() >= size);
+        }
+
+        let capacity = removed.get(id).unwrap().messages_b.capacity();
+        removed.write(active, Entity::PLACEHOLDER);
+        removed.update();
+        assert_eq!(removed.get(active).unwrap().len(), 1);
+        let queue = removed.get(id).unwrap();
+        assert!(queue.is_empty());
+        assert_eq!(queue.messages_b.capacity(), capacity);
+        assert_eq!(queue.messages_a.capacity(), 0);
+    }
+
+    #[test]
+    fn removal_readers_keep_order_ids_and_expiry_across_idle_updates() {
+        let mut removed = RemovedComponentMessages::new();
+        let id = ComponentId::new(0);
+        let mut reader = MessageCursor::default();
+        let mut late_reader = MessageCursor::default();
+        for n in 0..3 {
+            let first = Entity::from_raw_u32(n * 2).unwrap();
+            let second = Entity::from_raw_u32(n * 2 + 1).unwrap();
+            removed.write(id, first);
+            removed.update();
+            removed.write(id, second);
+            let queue = removed.get(id).unwrap();
+            assert!(reader
+                .read_with_id(queue)
+                .map(|(msg, id)| (msg.0, id.id))
+                .eq([(first, n as usize * 2), (second, n as usize * 2 + 1)]));
+            removed.update();
+            let queue = removed.get(id).unwrap();
+            assert_eq!(reader.read(queue).count(), 0);
+            assert!(late_reader.read(queue).map(|msg| msg.0).eq([second]));
+            removed.update();
+            removed.update();
+            assert!(removed.get(id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn repeated_pairs_reuse_both_large_buffers_between_bursts() {
+        let mut removed = RemovedComponentMessages::new();
+        let id = ComponentId::new(0);
+        let size = RemovalQueue::LARGE_BUFFER_ENTRIES;
+        for gap in [24, 26, 27] {
+            for _ in 0..2 {
+                for _ in 0..size {
+                    removed.write(id, Entity::PLACEHOLDER);
+                }
+                removed.update();
+            }
+            for _ in 0..gap {
+                removed.update();
+            }
+
+            let queue = removed.get(id).unwrap();
+            assert!(queue.is_empty());
+            assert!(queue.messages_a.capacity() >= size);
+            assert!(queue.messages_b.capacity() >= size);
+        }
     }
 }
